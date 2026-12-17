@@ -10,6 +10,7 @@ from urllib.parse import quote, unquote, urlparse
 
 import gspread
 from config import Config
+from job_generator import is_model_video
 from oauth2client.service_account import ServiceAccountCredentials
 
 logger = logging.getLogger(__name__)
@@ -702,10 +703,7 @@ class SheetsReader:
             if not job_id:
                 continue
             media_selection = str(rec.get("media_selection", "")).strip()
-            if not (
-                media_selection.startswith("model_video:")
-                or media_selection.startswith("model_photo:")
-            ):
+            if not is_model_video({"media_selection": media_selection}):
                 continue
             jobs.append({
                 "row": idx,

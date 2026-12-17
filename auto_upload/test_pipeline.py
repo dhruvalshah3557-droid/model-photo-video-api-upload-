@@ -273,11 +273,11 @@ def test_generate_queues_model_media_only():
     with patch.object(Config, "MAX_GENERATE_JOBS", 10):
         main.run_generate(fake)
     selections = [job["media_selection"] for job in fake.appended_jobs]
-    assert set(selections) == {"model_video:0", "model_photo:0"}, selections
+    assert set(selections) == {"model_video:0"}, selections
     print("OK test_generate_queues_model_media_only")
 
 
-def test_generate_groups_model_photos_into_one_carousel():
+def test_generate_does_not_queue_model_photos():
     accounts = [_account()]
     source = _source("100")
     source["model_images"] = [
@@ -289,12 +289,9 @@ def test_generate_groups_model_photos_into_one_carousel():
     with patch.object(Config, "MAX_GENERATE_JOBS", 10):
         main.run_generate(fake)
     photo_jobs = [job for job in fake.appended_jobs if str(job["media_selection"]).startswith("model_photo:")]
-    assert len(photo_jobs) == 1, photo_jobs
-    assert photo_jobs[0]["media_selection"] == "model_photo:0"
-    assert photo_jobs[0]["format"] == "carousel"
-    media = main.resolve_media(photo_jobs[0], source)
-    assert media == source["model_images"], media
-    print("OK test_generate_groups_model_photos_into_one_carousel")
+    assert photo_jobs == []
+    assert [job["media_selection"] for job in fake.appended_jobs] == ["model_video:0"]
+    print("OK test_generate_does_not_queue_model_photos")
 
 
 def test_round_robin_prefers_model_media_within_platform():
@@ -414,11 +411,11 @@ def test_one_failure_does_not_stop_others():
     accounts = [_account("FB-A"), _account("FB-B")]
     sources = {"100": _source("100")}
     jobs = [
-        {"job_id": "100-FB-A-model_photo-0", "sku": "100", "account_id": "FB-A",
-         "media_selection": "model_photo:0", "platform": "facebook", "format": "carousel",
+        {"job_id": "100-FB-A-model_video-0", "sku": "100", "account_id": "FB-A",
+         "media_selection": "model_video:0", "platform": "facebook", "format": "video",
          "status": "pending", "attempts": 0},
-        {"job_id": "100-FB-B-model_photo-0", "sku": "100", "account_id": "FB-B",
-         "media_selection": "model_photo:0", "platform": "facebook", "format": "carousel",
+        {"job_id": "100-FB-B-model_video-0", "sku": "100", "account_id": "FB-B",
+         "media_selection": "model_video:0", "platform": "facebook", "format": "video",
          "status": "pending", "attempts": 0},
     ]
     fake = FakeSheets(sources, accounts, jobs)
@@ -436,10 +433,10 @@ def test_one_failure_does_not_stop_others():
 
     status_by_job = {job_id: updates["status"] for job_id, updates in
                      ((u[0]["job_id"], u[1]) for u in fake.updated)}
-    assert status_by_job["100-FB-A-model_photo-0"] == Config.JOB_STATUS_FAILED
-    assert status_by_job["100-FB-B-model_photo-0"] == Config.JOB_STATUS_UPLOADED
+    assert status_by_job["100-FB-A-model_video-0"] == Config.JOB_STATUS_FAILED
+    assert status_by_job["100-FB-B-model_video-0"] == Config.JOB_STATUS_UPLOADED
 
-    fb_b_updates = next(u[1] for u in fake.updated if u[0]["job_id"] == "100-FB-B-model_photo-0")
+    fb_b_updates = next(u[1] for u in fake.updated if u[0]["job_id"] == "100-FB-B-model_video-0")
     assert fb_b_updates.get("platform_post_id") == "111111111"
     assert fb_b_updates.get("published_url").startswith("https://www.facebook.com/")
 
@@ -480,8 +477,8 @@ def test_second_run_does_not_repost_uploaded():
     accounts = [_account("FB-A")]
     sources = {"100": _source("100")}
     jobs = [
-        {"job_id": "100-FB-A-model_photo-0", "sku": "100", "account_id": "FB-A",
-         "media_selection": "model_photo:0", "platform": "facebook", "format": "carousel",
+        {"job_id": "100-FB-A-model_video-0", "sku": "100", "account_id": "FB-A",
+         "media_selection": "model_video:0", "platform": "facebook", "format": "video",
          "status": "pending", "attempts": 0},
     ]
     fake = FakeSheets(sources, accounts, jobs)
@@ -537,11 +534,11 @@ def test_publish_new_platforms_routing():
     source["model_images"] = ["http://example.com/100_model.jpg"]
     sources = {"100": source}
     jobs = [
-        {"job_id": "100-LINE-CD-model_photo-0", "sku": "100", "account_id": "LINE-CD",
-         "media_selection": "model_photo:0", "platform": "line", "format": "carousel",
+        {"job_id": "100-LINE-CD-model_video-0", "sku": "100", "account_id": "LINE-CD",
+         "media_selection": "model_video:0", "platform": "line", "format": "video",
          "status": "pending", "attempts": 0},
-        {"job_id": "100-WECHAT-CD-model_photo-0", "sku": "100", "account_id": "WECHAT-CD",
-         "media_selection": "model_photo:0", "platform": "wechat", "format": "carousel",
+        {"job_id": "100-WECHAT-CD-model_video-0", "sku": "100", "account_id": "WECHAT-CD",
+         "media_selection": "model_video:0", "platform": "wechat", "format": "video",
          "status": "pending", "attempts": 0},
         {"job_id": "100-PINTEREST-CD-model_video-0", "sku": "100", "account_id": "PINTEREST-CD",
          "media_selection": "model_video:0", "platform": "pinterest", "format": "video",
@@ -552,12 +549,16 @@ def test_publish_new_platforms_routing():
     class FakeLine:
         def __init__(self, *a, **k):
             self.called = False
+        def upload(self, *a, **k):
+            return {"id": "111", "url": "https://line.example/111"}
         def upload_carousel(self, *a, **k):
             return {"id": "111", "url": "https://line.example/111"}
 
     class FakeWeChat:
         def __init__(self, *a, **k):
             self.called = False
+        def upload(self, *a, **k):
+            return {"id": "222", "url": "https://mp.weixin.qq.com/"}
         def upload_carousel(self, *a, **k):
             return {"id": "222", "url": "https://mp.weixin.qq.com/"}
 
@@ -583,7 +584,7 @@ def test_publish_new_platforms_routing():
         main.process_pending(fake)
 
     statuses = {u[0]["job_id"]: u[1]["status"] for u in fake.updated}
-    for job_id in ("100-LINE-CD-model_photo-0", "100-WECHAT-CD-model_photo-0", "100-PINTEREST-CD-model_video-0"):
+    for job_id in ("100-LINE-CD-model_video-0", "100-WECHAT-CD-model_video-0", "100-PINTEREST-CD-model_video-0"):
         assert statuses[job_id] == Config.JOB_STATUS_UPLOADED, job_id
     assert fake.updated[0][1]["published_url"].startswith("https://")
     print("OK test_publish_new_platforms_routing")
@@ -1434,7 +1435,7 @@ def test_ftp_lists_mp4_and_mov_videos_matched_to_sheet_stock_id():
 
     jobs = generate_jobs(sources, [_account("FB-CD", "facebook")])
     selections = sorted(job["media_selection"] for job in jobs if job["sku"] == "298")
-    assert selections == ["model_photo:0", "model_video:0", "model_video:1", "model_video:2"]
+    assert selections == ["model_video:0", "model_video:1", "model_video:2"]
     assert sorted(
         job["media_selection"] for job in jobs if job["sku"] == "416"
     ) == ["model_video:0", "model_video:1"]
@@ -1501,7 +1502,7 @@ def test_ftp_lists_heic_photos_and_mov_videos():
     merge_ftp_model_media(sources, listing)
     jobs = generate_jobs(sources, [_account("FB-CD", "facebook")])
     selections = sorted(job["media_selection"] for job in jobs if job["sku"] == "298")
-    assert selections == ["model_photo:0", "model_video:0", "model_video:1"]
+    assert selections == ["model_video:0", "model_video:1"]
 
     jpeg = b"\xff\xd8\xff\xe0jpeg"
     with patch("media_prep._download_bytes", return_value=("model.HEIC", b"heic-bytes", "image/heic")), \
@@ -1578,7 +1579,7 @@ def test_ffprobe_timeout_is_not_broken_media():
 
 if __name__ == "__main__":
     test_generate_queues_model_media_only()
-    test_generate_groups_model_photos_into_one_carousel()
+    test_generate_does_not_queue_model_photos()
     test_round_robin_prefers_model_media_within_platform()
     test_generate_is_idempotent()
     test_generate_uses_stable_job_id_when_mutable_key_drifted()

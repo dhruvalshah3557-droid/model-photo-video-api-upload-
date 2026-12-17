@@ -121,6 +121,12 @@ def _make_job(sku, account_id, platform, fmt, media_selection, account):
     }
 
 
+def is_model_video(job):
+    """True for standalone model-video jobs."""
+    selection = str((job or {}).get("media_selection", "") or "")
+    return selection.startswith("model_video:")
+
+
 def is_model_media(job):
     """True for standalone model video/photo jobs."""
     selection = str((job or {}).get("media_selection", "") or "")
@@ -128,7 +134,11 @@ def is_model_media(job):
 
 
 def model_media_priority(job):
-    """Always prefer model video, then model photo, over product media."""
+    """Prefer model video over leftover model-photo rows and product media.
+
+    This repo owns model videos only. Parent auto_upload publishes model
+    photos so the two pipelines cannot post the same still twice.
+    """
     selection = str((job or {}).get("media_selection", "") or "")
     if selection.startswith("model_video:"):
         return 0
@@ -139,7 +149,7 @@ def model_media_priority(job):
     return 3
 
 
-def _append_model_jobs(jobs, sku, account_id, platform, account, source, photos=True, videos=True):
+def _append_model_jobs(jobs, sku, account_id, platform, account, source, photos=False, videos=True):
     if videos:
         for i in range(len(source.get("model_videos", []))):
             jobs.append(_make_job(sku, account_id, platform, "video", f"model_video:{i}", account))
@@ -174,14 +184,15 @@ def _make_review_job(sku, account, reason):
 
 
 def generate_jobs(sources, accounts):
-    """Build model photo/video jobs from clean Source Import rows.
+    """Build model-video jobs from clean Source Import rows.
 
-    This repo only publishes model video and model photo. Each model video
-    is its own job; all model photos for a SKU become one carousel job.
-    Product Reels and product carousels are never queued. Unclean rows
-    (NON CERTIFIED, API error) are blocked from auto-publish and surfaced
-    as a needs_review queue entry. Product-image SKU mismatches still allow
-    model photo/video jobs when that media URL belongs to the same SKU.
+    This repo publishes model video only. Model photos stay with the parent
+    auto_upload pipeline so the shared Publishing Queue cannot double-post
+    the same still. Each model video is its own job. Product Reels and
+    product carousels are never queued. Unclean rows (NON CERTIFIED, API
+    error) are blocked from auto-publish and surfaced as a needs_review
+    queue entry. Product-image SKU mismatches still allow model-video jobs
+    when that media URL belongs to the same SKU.
     """
     jobs = []
     for sku, source in sources.items():
@@ -215,33 +226,15 @@ def generate_jobs(sources, accounts):
             if platform in ("shopee", "lazada"):
                 continue
             if integrity_error:
-                if platform in ("facebook", "instagram", "line", "wechat", "pinterest", "x", "linkedin", "tiktok"):
-                    for i, url in enumerate(source.get("model_videos") or []):
-                        if _video_url_matches_sku(source, url):
-                            jobs.append(_make_job(
-                                sku, account_id, platform, "video",
-                                f"model_video:{i}", account,
-                            ))
-                    if any(
-                        _video_url_matches_sku(source, url)
-                        for url in (source.get("model_images") or [])
-                    ):
+                for i, url in enumerate(source.get("model_videos") or []):
+                    if _video_url_matches_sku(source, url):
                         jobs.append(_make_job(
-                            sku, account_id, platform, "carousel",
-                            "model_photo:0", account,
+                            sku, account_id, platform, "video",
+                            f"model_video:{i}", account,
                         ))
-                elif platform in ("youtube", "twitch"):
-                    for i, url in enumerate(source.get("model_videos") or []):
-                        if _video_url_matches_sku(source, url):
-                            jobs.append(_make_job(
-                                sku, account_id, platform, "video",
-                                f"model_video:{i}", account,
-                            ))
                 continue
 
-            if platform in ("facebook", "instagram", "line", "wechat", "pinterest", "x", "linkedin", "tiktok"):
-                _append_model_jobs(jobs, sku, account_id, platform, account, source)
-            elif platform in ("youtube", "twitch"):
+            if platform in ("facebook", "instagram", "line", "wechat", "pinterest", "x", "linkedin", "tiktok", "youtube", "twitch"):
                 _append_model_jobs(
                     jobs, sku, account_id, platform, account, source,
                     photos=False, videos=True,

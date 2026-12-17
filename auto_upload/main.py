@@ -18,7 +18,7 @@ from instagram_uploader import (
     InstagramRateLimitError,
     InstagramUploader,
 )
-from job_generator import generate_jobs, is_model_media, model_media_priority
+from job_generator import generate_jobs, is_model_media, is_model_video, model_media_priority
 from line_uploader import LineUploader
 from linkedin_uploader import LinkedInUploader
 from media_prep import media_kind, validate_media_url
@@ -1129,12 +1129,12 @@ def process_pending(sheets=None):
 
     accounts = {a["account_id"]: a for a in sheets.get_accounts()}
     sources = sheets.get_source_rows()
-    jobs = [job for job in sheets.get_pending_jobs() if is_model_media(job)]
+    jobs = [job for job in sheets.get_pending_jobs() if is_model_video(job)]
     if not jobs:
-        logger.info("No pending model photo/video jobs")
+        logger.info("No pending model video jobs")
         return
 
-    logger.info(f"Processing {len(jobs)} pending model photo/video job(s)")
+    logger.info(f"Processing {len(jobs)} pending model video job(s)")
     log_buffer = []
     try:
         for job in _round_robin_jobs(jobs, Config.MAX_JOBS_PER_RUN):
@@ -1346,13 +1346,13 @@ def run_generate(sheets=None):
                 idx = next(
                     (
                         i for i, job in enumerate(bucket)
-                        if is_model_media(job) is want_model
+                        if is_model_video(job) is want_model
                     ),
                     None,
                 )
                 if idx is not None and len(new_jobs) < cap:
                     new_jobs.append(bucket.pop(idx))
-                if any(is_model_media(job) is want_model for job in bucket):
+                if any(is_model_video(job) is want_model for job in bucket):
                     next_pass.append(account_id)
             ids = next_pass
 

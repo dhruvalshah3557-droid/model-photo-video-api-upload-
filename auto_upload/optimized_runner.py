@@ -23,7 +23,7 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 import requests
 import time
-from urllib.parse import urlparse
+from urllib.parse import unquote, urlparse
 
 import main
 from config import Config
@@ -38,7 +38,7 @@ from delivery_policy import (
     rolling_activity,
     slot_eligible,
 )
-from job_generator import _is_clean_source, is_model_media, model_media_priority
+from job_generator import _is_clean_source, is_model_media, is_model_video, model_media_priority
 from sheets_reader import SheetsReader
 PREFLIGHT_SCAN_LIMIT = 1000
 PER_ACCOUNT_SCAN_LIMIT = 300
@@ -52,6 +52,7 @@ LOCK_PREFIX = "IDEMPOTENCY_LOCK"
 FINGERPRINT_PREFIX = "MEDIA_FINGERPRINT"
 JOB_ID_PREFIX = "STABLE_JOB_ID"
 PRODUCT_ACCOUNT_PREFIX = "PRODUCT_ACCOUNT"
+ASSET_PREFIX = "MEDIA_ASSET"
 _CURRENT_SHEETS = None
 _DNS_CACHE = {}
 _VIDEO_VALIDATION_CACHE = {}
@@ -353,6 +354,45 @@ def _fingerprint_marker(job, source):
     return f"{FINGERPRINT_PREFIX}:{hashlib.sha256(raw).hexdigest()}"
 
 
+def _canonical_asset_url(url):
+    """Collapse host/folder aliases so the same file shares one lock key."""
+    raw = str(url or "").strip()
+    if not raw:
+        return ""
+    parsed = urlparse(raw.split("?", 1)[0].split("#", 1)[0])
+    path = unquote(parsed.path or "").replace("\\", "/").lower().rstrip("/")
+    return path.rsplit("/", 1)[-1]
+
+
+def _asset_markers(job, source=None, media=None):
+    """Cross-repo locks for each (account, platform, sku, filename).
+
+    Parent posts `model_photo:<n>` per image; this repo used to post one
+    `model_photo:0` carousel of every image. Filename keys still collide
+    after folder rewrites so both pipelines skip the same still.
+    """
+    if media is None:
+        media = resolve_media_fixed(job, source) if source is not None else []
+    account_id = str(job.get("account_id", "") or "").strip().lower()
+    platform = str(job.get("platform", "") or "").strip().lower()
+    sku = _job_sku(job).lower()
+    if not account_id:
+        return []
+    markers = []
+    seen = set()
+    for url in main._dedupe_media(media):
+        filename = _canonical_asset_url(url)
+        if not filename:
+            continue
+        key = f"{account_id}|{platform}|{sku}|{filename}"
+        if key in seen:
+            continue
+        seen.add(key)
+        digest = hashlib.sha256(key.encode("utf-8")).hexdigest()
+        markers.append(f"{ASSET_PREFIX}:{digest}")
+    return markers
+
+
 def _job_id_marker(job):
     job_id = str(job.get("job_id", "") or "").strip()
     if not job_id:
@@ -409,7 +449,7 @@ def _queue_state(sheets, now=None, accounts=None):
     activity = rolling_activity(records, accounts or {}, now)
     patterns = (
         f"{FINGERPRINT_PREFIX}:", f"{JOB_ID_PREFIX}:",
-        f"{PRODUCT_ACCOUNT_PREFIX}:",
+        f"{PRODUCT_ACCOUNT_PREFIX}:", f"{ASSET_PREFIX}:",
     )
     for rec in records:
         status = str(rec.get("status", "") or "").strip().lower()
@@ -974,7 +1014,7 @@ def _revive_model_media_preflight_jobs(sheets, accounts):
     for idx, rec in enumerate(records, start=sheets.queue_header_row + 1):
         if revived >= REVIVE_LIMIT:
             break
-        if not is_model_media(rec):
+        if not is_model_video(rec):
             continue
         status = str(rec.get("status", "")).strip().lower()
         if status not in (Config.JOB_STATUS_NEEDS_REVIEW, Config.JOB_STATUS_FAILED):
@@ -1020,7 +1060,7 @@ def _revive_skipped_model_jobs(sheets, accounts):
         status = str(rec.get("status", "")).strip().lower()
         if status != Config.JOB_STATUS_SKIPPED:
             continue
-        if not is_model_media(rec):
+        if not is_model_video(rec):
             continue
         account_id = str(rec.get("account_id", "") or "").strip()
         if account_id not in enabled:
@@ -1229,7 +1269,10 @@ def _accept_healthy_job(
 
     fingerprint = _media_fingerprint(job, source)
     marker = _fingerprint_marker(job, source)
-    if marker in reserved_fingerprints:
+    asset_markers = _asset_markers(job, source, media=media)
+    if marker in reserved_fingerprints or any(
+        asset in reserved_fingerprints for asset in asset_markers
+    ):
         if housekeeping < HOUSEKEEPING_LIMIT:
             sheets.update_job(job, {
                 "status": Config.JOB_STATUS_SKIPPED,
@@ -1242,6 +1285,7 @@ def _accept_healthy_job(
 
     seen_fingerprints.add(fingerprint)
     reserved_fingerprints.add(marker)
+    reserved_fingerprints.update(asset_markers)
     if job_marker:
         reserved_fingerprints.add(job_marker)
     if product_marker:
@@ -1634,6 +1678,8 @@ def guarded_publish(job, source, account):
         lock_note = f"{lock_note} | {job_marker}"
     if product_marker:
         lock_note = f"{lock_note} | {product_marker}"
+    for asset_marker in _asset_markers(job, source):
+        lock_note = f"{lock_note} | {asset_marker}"
     if old_notes:
         lock_note = f"{lock_note} | {old_notes}"
 

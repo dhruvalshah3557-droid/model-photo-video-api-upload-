@@ -106,9 +106,11 @@ class FullRepairTests(unittest.TestCase):
             [{"enabled": True, "platform": "facebook", "account_id": "FB-CD", "platform_account_id": "1"}],
         )
         photo_jobs = [job for job in jobs if str(job["media_selection"]).startswith("model_photo:")]
-        self.assertEqual(len(photo_jobs), 1)
-        self.assertEqual(photo_jobs[0]["media_selection"], "model_photo:0")
-        self.assertEqual(photo_jobs[0]["format"], "carousel")
+        self.assertEqual(photo_jobs, [])
+        self.assertEqual(
+            [job["media_selection"] for job in jobs],
+            ["model_video:0"],
+        )
 
     def test_model_media_is_preferred_over_product_carousel(self):
         jobs = [
@@ -1743,6 +1745,56 @@ class FullRepairTests(unittest.TestCase):
             "4/0AXlqoi5rIO6wuiT3oHA1JRJoytRFdu0LjxXGseyzTl62mGHYqytvIWslazrTNiKNkVQXTQ",
         )
         self.assertEqual(_extract_code("raw-code"), "raw-code")
+
+    def test_shared_asset_lock_blocks_parent_photo_overlap(self):
+        video_job = {
+            "job_id": "298-FB-CD-model_video-0",
+            "sku": "298",
+            "account_id": "FB-CD",
+            "platform": "facebook",
+            "format": "video",
+            "media_selection": "model_video:0",
+            "row": 11,
+            "attempts": 0,
+            "notes": "",
+        }
+        source = {
+            "sku": "298",
+            "model_videos": ["https://cdn.test/298/clip.mp4"],
+        }
+        parent_notes = " | ".join(optimized_runner._asset_markers(video_job, source))
+        records = [{
+            "job_id": "298-FB-CD-model_video-0-parent",
+            "sku": "298",
+            "account_id": "FB-CD",
+            "platform": "facebook",
+            "media_selection": "model_video:0",
+            "status": "uploaded",
+            "notes": parent_notes,
+        }]
+        queue_ws = types.SimpleNamespace(get_all_records=lambda head: records)
+        reserved, _ = optimized_runner._queue_state(
+            types.SimpleNamespace(queue_ws=queue_ws, queue_header_row=1)
+        )
+        updates = []
+        sheets = types.SimpleNamespace(
+            update_job=lambda job, values: updates.append((job, values))
+        )
+        accounts = {
+            "FB-CD": {"enabled": True, "platform": "facebook", "timezone": "UTC"},
+        }
+        with patch("optimized_runner._local_slot_due", return_value=True), \
+             patch("optimized_runner._rotation_rank", return_value=0), \
+             patch("optimized_runner._is_clean_source", return_value=(True, "")), \
+             patch("optimized_runner._media_preflight_reason", return_value=""), \
+             patch("optimized_runner.main.build_caption", return_value="ok"):
+            selected = optimized_runner._healthy_candidates(
+                [video_job], accounts, {"298": source}, sheets, limit=1,
+                reserved_fingerprints=reserved,
+            )
+        self.assertEqual(selected, [])
+        self.assertEqual(updates[0][1]["status"], "skipped")
+        self.assertIn("Duplicate media", updates[0][1]["notes"])
 
 
 if __name__ == "__main__":
