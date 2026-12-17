@@ -823,6 +823,6 @@ def validate_media_url(media_url, kind=None, ffprobe=True):
     if not _matches_magic(resp.content[:16], kind):
         return f"magic bytes do not match {kind} media"
 
-    if kind == "video" and ffprobe:
+    if kind == "video" and ffprobe and not _matches_magic(resp.content[:16], "video"):
         return _probe_video(fresh_url)
     return ""

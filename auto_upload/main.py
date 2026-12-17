@@ -1138,6 +1138,15 @@ def process_pending(sheets=None):
     log_buffer = []
     try:
         for job in _round_robin_jobs(jobs, Config.MAX_JOBS_PER_RUN):
+            try:
+                deadline = float(os.getenv("PUBLISH_DEADLINE_EPOCH", "") or 0)
+            except (TypeError, ValueError):
+                deadline = 0
+            if deadline and time.time() >= deadline:
+                logger.warning(
+                    "Stopping remaining uploads so the workflow can finish before timeout"
+                )
+                break
             job_id = job["job_id"]
             logger.info(f"Job {job_id}: {job['platform']}/{job['format']} - {job['media_selection']} (SKU {job['sku']})")
 

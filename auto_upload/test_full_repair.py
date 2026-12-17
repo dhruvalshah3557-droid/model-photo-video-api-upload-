@@ -808,6 +808,59 @@ class FullRepairTests(unittest.TestCase):
         sampled = optimized_runner._account_scan_jobs(jobs, limit=300)
         self.assertIn("model-late", [job["job_id"] for job in sampled])
 
+    def test_leftover_fill_uses_small_account_scan(self):
+        jobs = [
+            {"job_id": "1-FB-CD-model_video-%s" % i, "sku": "1", "account_id": "FB-CD",
+             "platform": "facebook", "format": "video", "media_selection": "model_video:%s" % i,
+             "row": 10 + i, "attempts": 0, "notes": ""}
+            for i in range(80)
+        ]
+        accounts = {"FB-CD": {"enabled": True, "platform": "facebook", "timezone": "Asia/Bangkok"}}
+        sources = {"1": {"model_videos": ["https://media.example/model.mp4"]}}
+        sheets = types.SimpleNamespace(update_job=lambda *args: None)
+        limits = []
+
+        original_scan = optimized_runner._account_scan_jobs
+
+        def capture_scan(account_jobs, limit=optimized_runner.PER_ACCOUNT_SCAN_LIMIT):
+            limits.append(limit)
+            return original_scan(account_jobs, limit=limit)
+
+        with patch("optimized_runner._platform_limits", return_value={"facebook": 1, "instagram": 0, "youtube": 0, "line": 0}), \
+             patch("optimized_runner._local_slot_due", return_value=True), \
+             patch("optimized_runner._rotation_rank", return_value=0), \
+             patch("optimized_runner._is_clean_source", return_value=(True, "")), \
+             patch("optimized_runner._media_preflight_reason", return_value=""), \
+             patch("optimized_runner.resolve_media_fixed", return_value=["https://media.example/model.mp4"]), \
+             patch("optimized_runner.main.build_caption", return_value="ok"), \
+             patch("optimized_runner._account_scan_jobs", side_effect=capture_scan):
+            selected = optimized_runner._healthy_candidates(
+                jobs, accounts, sources, sheets, limit=3
+            )
+        self.assertGreaterEqual(len(selected), 1)
+        self.assertIn(optimized_runner.LEFTOVER_ACCOUNT_SCAN_LIMIT, limits)
+        self.assertLess(optimized_runner.LEFTOVER_ACCOUNT_SCAN_LIMIT, optimized_runner.PER_ACCOUNT_SCAN_LIMIT)
+
+    def test_leftover_fill_stops_when_selection_deadline_is_reached(self):
+        jobs = [
+            {"job_id": "1-FB-CD-model_video-0", "sku": "1", "account_id": "FB-CD", "platform": "facebook", "format": "video", "media_selection": "model_video:0", "row": 10, "attempts": 0, "notes": ""},
+            {"job_id": "1-FB-CD-model_video-1", "sku": "1", "account_id": "FB-CD", "platform": "facebook", "format": "video", "media_selection": "model_video:1", "row": 11, "attempts": 0, "notes": ""},
+        ]
+        accounts = {"FB-CD": {"enabled": True, "platform": "facebook", "timezone": "Asia/Bangkok"}}
+        sources = {"1": {"model_videos": ["https://media.example/model0.mp4", "https://media.example/model1.mp4"]}}
+        sheets = types.SimpleNamespace(update_job=lambda *args: None)
+        with patch("optimized_runner._platform_limits", return_value={"facebook": 1, "instagram": 0, "youtube": 0, "line": 0}), \
+             patch("optimized_runner._local_slot_due", return_value=True), \
+             patch("optimized_runner._rotation_rank", return_value=0), \
+             patch("optimized_runner._is_clean_source", return_value=(True, "")), \
+             patch("optimized_runner._media_preflight_reason", return_value=""), \
+             patch("optimized_runner.selection_deadline_reached", return_value=True):
+            selected = optimized_runner._healthy_candidates(
+                jobs, accounts, sources, sheets, limit=3
+            )
+        self.assertEqual(len(selected), 1)
+        self.assertTrue(str(selected[0]["media_selection"]).startswith("model_video:"))
+
     def test_leftover_slots_stay_on_model_photo_video(self):
         jobs = [
             {"job_id": "1-FB-CD-carousel", "sku": "1", "account_id": "FB-CD", "platform": "facebook", "format": "carousel", "media_selection": "carousel", "row": 40, "attempts": 0, "notes": ""},

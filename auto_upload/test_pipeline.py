@@ -447,6 +447,35 @@ def test_one_failure_does_not_stop_others():
     print("OK test_one_failure_does_not_stop_others")
 
 
+def test_process_pending_stops_at_publish_deadline():
+    accounts = [_account("FB-A"), _account("FB-B")]
+    sources = {"100": _source("100")}
+    jobs = [
+        {"job_id": "100-FB-A-model_photo-0", "sku": "100", "account_id": "FB-A",
+         "media_selection": "model_photo:0", "platform": "facebook", "format": "carousel",
+         "status": "pending", "attempts": 0},
+        {"job_id": "100-FB-B-model_photo-0", "sku": "100", "account_id": "FB-B",
+         "media_selection": "model_photo:0", "platform": "facebook", "format": "carousel",
+         "status": "pending", "attempts": 0},
+    ]
+    fake = FakeSheets(sources, accounts, jobs)
+    calls = {"n": 0}
+
+    def fake_publish(job, source, account):
+        calls["n"] += 1
+        return "111111111", "https://www.facebook.com/123456789/posts/111111111"
+
+    with patch.object(Config, "MAX_JOBS_PER_RUN", 40), \
+         patch.dict(os.environ, {"PUBLISH_DEADLINE_EPOCH": "1"}, clear=False), \
+         patch("main.publish_job", side_effect=fake_publish), \
+         patch("main.time.sleep"):
+        main.process_pending(fake)
+
+    assert calls["n"] == 0
+    assert fake.updated == []
+    print("OK test_process_pending_stops_at_publish_deadline")
+
+
 def test_second_run_does_not_repost_uploaded():
     accounts = [_account("FB-A")]
     sources = {"100": _source("100")}
@@ -808,6 +837,29 @@ def test_source_import_duplicate_headers_do_not_abort_uploads():
     print("OK test_source_import_duplicate_headers_do_not_abort_uploads")
 
 
+def test_source_import_is_cached_within_one_reader():
+    from sheets_reader import SheetsReader
+
+    calls = {"n": 0}
+
+    def values():
+        calls["n"] += 1
+        return [
+            ["STK", "image1 link"],
+            ["100", "https://media.example/100/center.jpg"],
+        ]
+
+    reader = SheetsReader.__new__(SheetsReader)
+    reader.SOURCE_HEADER_ROW = 1
+    reader.source_ws = types.SimpleNamespace(get_all_values=values)
+    with patch("ftp_media.list_model_media", return_value={}):
+        first = reader.get_source_rows()
+        second = reader.get_source_rows()
+    assert first is second
+    assert calls["n"] == 1
+    print("OK test_source_import_is_cached_within_one_reader")
+
+
 def test_source_import_uses_ftp_model_media_not_sheet_links():
     from sheets_reader import SheetsReader
 
@@ -1119,6 +1171,53 @@ def test_ftp_listing_maps_files_to_public_https_urls():
     assert sources["416"]["model_images"] == listing["416"]["images"]
     assert sources["416"]["model_videos"] == listing["416"]["videos"]
     print("OK test_ftp_listing_maps_files_to_public_https_urls")
+
+
+def test_ftp_listing_is_cached_across_sku_lookups():
+    import ftp_media
+    from ftp_media import list_model_media
+
+    ftp_media._LISTING_CACHE = None
+    connects = {"n": 0}
+
+    class FakeFTP:
+        def cwd(self, path):
+            return None
+
+        def nlst(self, path="."):
+            if path in (".", "", "Product/Jewellery/Model images"):
+                return ["416"]
+            if "416" in str(path):
+                return ["center.jpeg", "video.mp4"]
+            return []
+
+        def quit(self):
+            return None
+
+        def close(self):
+            return None
+
+    def connect(_cfg, factory=None):
+        connects["n"] += 1
+        return FakeFTP()
+
+    cfg = {
+        "host": "ftp.example",
+        "user": "user",
+        "password": "pass",
+        "directories": ["Product/Jewellery/Model images"],
+        "public_bases": ["https://colourdiam.com/Product/Jewellery/Model%20images/"],
+        "directory": "Product/Jewellery/Model images",
+        "public_base": "https://colourdiam.com/Product/Jewellery/Model%20images/",
+    }
+    with patch("ftp_media._connect", side_effect=connect):
+        first = list_model_media(skus=["416"], config=cfg)
+        second = list_model_media(skus=["416"], config=cfg)
+    assert first["416"]["videos"]
+    assert second == first
+    assert connects["n"] == 1
+    ftp_media._LISTING_CACHE = None
+    print("OK test_ftp_listing_is_cached_across_sku_lookups")
 
 
 def test_ftp_main_folder_list_prefers_model_photo_video():
@@ -1487,6 +1586,7 @@ if __name__ == "__main__":
     test_generation_cap_is_fair_across_accounts()
     test_generation_cap_stays_on_model_media()
     test_one_failure_does_not_stop_others()
+    test_process_pending_stops_at_publish_deadline()
     test_second_run_does_not_repost_uploaded()
     test_generate_new_platforms()
     test_publish_new_platforms_routing()
@@ -1501,6 +1601,7 @@ if __name__ == "__main__":
     test_stable_job_id_blocks_duplicate_when_media_changed()
     test_account_local_posting_slots_are_timezone_aware_and_idempotent()
     test_source_import_duplicate_headers_do_not_abort_uploads()
+    test_source_import_is_cached_within_one_reader()
     test_source_import_uses_ftp_model_media_not_sheet_links()
     test_ftp_model_media_replaces_sheet_links_by_sku()
     test_source_import_builds_product_name_from_details()
@@ -1510,6 +1611,7 @@ if __name__ == "__main__":
     test_dead_cdn_hosts_are_rewritten_onto_live_origin()
     test_model_photo_video_404s_fall_back_to_jewellery_model_images()
     test_ftp_listing_maps_files_to_public_https_urls()
+    test_ftp_listing_is_cached_across_sku_lookups()
     test_ftp_main_folder_list_prefers_model_photo_video()
     test_ftp_finds_model_dirs_when_root_cwd_is_rejected()
     test_empty_ftp_listing_fills_public_jewellery_urls()

@@ -44,6 +44,9 @@ PREFLIGHT_SCAN_LIMIT = 1000
 PER_ACCOUNT_SCAN_LIMIT = 300
 HOUSEKEEPING_LIMIT = 24
 MODEL_VIDEO_PREFLIGHT_BUDGET = 3
+LEFTOVER_ACCOUNT_SCAN_LIMIT = 24
+SELECTION_DEADLINE_SECONDS = 40 * 60
+PUBLISH_DEADLINE_SECONDS = 70 * 60
 REVIVE_LIMIT = 12
 LOCK_PREFIX = "IDEMPOTENCY_LOCK"
 FINGERPRINT_PREFIX = "MEDIA_FINGERPRINT"
@@ -52,6 +55,7 @@ PRODUCT_ACCOUNT_PREFIX = "PRODUCT_ACCOUNT"
 _CURRENT_SHEETS = None
 _DNS_CACHE = {}
 _VIDEO_VALIDATION_CACHE = {}
+_RUN_STARTED_AT = time.monotonic()
 
 LOCAL_POSTING_SLOTS = (
     (0, 0), (3, 0), (6, 0), (8, 0), (10, 0), (12, 0),
@@ -99,6 +103,20 @@ def _known_unusable_pending(job):
     if any(marker in blob for marker in _RETRIABLE_PREFLIGHT_MARKERS):
         return False
     return any(marker in blob for marker in _UNUSABLE_PENDING_MARKERS)
+
+
+def _elapsed_seconds(now=None):
+    return (now if now is not None else time.monotonic()) - _RUN_STARTED_AT
+
+
+def selection_deadline_reached(now=None):
+    """Stop leftover preflight so selected jobs still have time to publish."""
+    return _elapsed_seconds(now) >= SELECTION_DEADLINE_SECONDS
+
+
+def publish_deadline_reached(now=None):
+    """Stop selecting/publishing before the 90-minute GitHub job is cancelled."""
+    return _elapsed_seconds(now) >= PUBLISH_DEADLINE_SECONDS
 
 
 def _youtube_auth_dead_accounts(jobs, now=None):
@@ -1452,6 +1470,12 @@ def _healthy_candidates(
                 )
 
     leftover = max(0, int(limit) - len(selected))
+    if leftover > 0 and selection_deadline_reached():
+        main.logger.warning(
+            "Skipping leftover model-media fill; publishing the %s already selected job(s)",
+            len(selected),
+        )
+        leftover = 0
     instagram_cap = _instagram_run_cap()
     instagram_used = sum(
         1 for job in selected
@@ -1529,7 +1553,12 @@ def _fill_model_media_leftover(
             ]
             if not account_jobs:
                 continue
-            scan_jobs = _account_scan_jobs(account_jobs)
+            if selection_deadline_reached():
+                main.logger.warning(
+                    "Stopping leftover model-media fill so selected jobs can publish before timeout"
+                )
+                return leftover, housekeeping
+            scan_jobs = _account_scan_jobs(account_jobs, limit=LEFTOVER_ACCOUNT_SCAN_LIMIT)
             failures = model_video_failures.get(account_id, 0)
             chosen = None
             for job in scan_jobs:
@@ -1639,7 +1668,8 @@ def guarded_publish(job, source, account):
 
 
 def process_optimized():
-    global _CURRENT_SHEETS
+    global _CURRENT_SHEETS, _RUN_STARTED_AT
+    _RUN_STARTED_AT = time.monotonic()
     sheets = main.open_sheets_with_retry()
     _CURRENT_SHEETS = sheets
     # Production previously processed only existing queue rows. Accounts added
@@ -1689,6 +1719,9 @@ def process_optimized():
 
     original_get_pending = sheets.get_pending_jobs
     sheets.get_pending_jobs = lambda: selected
+    os.environ["PUBLISH_DEADLINE_EPOCH"] = str(
+        time.time() + max(60, PUBLISH_DEADLINE_SECONDS - (time.monotonic() - _RUN_STARTED_AT))
+    )
     try:
         main.process_pending(sheets)
     finally:

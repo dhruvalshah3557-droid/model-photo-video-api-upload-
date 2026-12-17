@@ -377,6 +377,21 @@ class MusicRotationTests(unittest.TestCase):
         header = b"\x00\x00\x00\x18ftypheic" + b"\x00" * 4
         self.assertTrue(media_prep._matches_magic(header, "image"))
 
+    def test_validate_video_skips_full_download_when_magic_matches(self):
+        header = b"\x00\x00\x00\x18ftypmp42" + b"\x00" * 8
+        response = mock.Mock(
+            content=header,
+            headers={"Content-Type": "video/mp4"},
+        )
+        response.raise_for_status.return_value = None
+        with mock.patch("media_prep.requests.get", return_value=response), \
+             mock.patch("media_prep._probe_video") as probe:
+            reason = media_prep.validate_media_url(
+                "https://media.example/model.mp4", kind="video", ffprobe=True
+            )
+        self.assertEqual(reason, "")
+        probe.assert_not_called()
+
 
 if __name__ == "__main__":
     unittest.main()

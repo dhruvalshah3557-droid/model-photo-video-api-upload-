@@ -205,6 +205,7 @@ class SheetsReader:
         self.accounts_cols = self._col_map(self.accounts_ws, self.accounts_header_row)
         self.queue_cols = self._col_map(self.queue_ws, self.queue_header_row)
         self.log_cols = self._col_map(self.log_ws, self.log_header_row)
+        self._source_rows_cache = None
 
     def _authenticate(self):
         creds_path = Config.GOOGLE_SHEET_CREDENTIALS
@@ -568,6 +569,9 @@ class SheetsReader:
 
     @_retry_gsheet
     def get_source_rows(self):
+        cached = getattr(self, "_source_rows_cache", None)
+        if cached is not None:
+            return cached
         # IMPORTRANGE/source changes can temporarily create duplicate headers.
         # gspread refuses get_all_records in that case and used to stop every
         # upload. Read raw values and keep the first occurrence of each header.
@@ -680,6 +684,7 @@ class SheetsReader:
             }
         from ftp_media import merge_ftp_model_media
         merge_ftp_model_media(sources)
+        self._source_rows_cache = sources
         return sources
 
     def get_source_row(self, sku):

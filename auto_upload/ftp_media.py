@@ -384,8 +384,13 @@ def list_model_media(skus=None, client=None, config=None):
                 except Exception:
                     pass
 
-    if client is None and not wanted:
-        _LISTING_CACHE = listing
+    if client is None:
+        if not wanted:
+            _LISTING_CACHE = listing
+        elif _LISTING_CACHE is None:
+            _LISTING_CACHE = listing
+        else:
+            _LISTING_CACHE = _merge_listings(_LISTING_CACHE, listing)
     if wanted:
         return {
             sku: files for sku, files in listing.items()
