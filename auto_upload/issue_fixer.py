@@ -66,11 +66,28 @@ def llm_chat(api_key, base_url, model, messages):
         method="POST",
     )
     req.add_header("Content-Type", "application/json")
+    req.add_header("Accept", "application/json")
     req.add_header("Authorization", "Bearer %s" % api_key)
     req.add_header("User-Agent", USER_AGENT)
     with urllib.request.urlopen(req, timeout=120) as resp:
-        data = json.loads(resp.read().decode("utf-8"))
-    return data["choices"][0]["message"]["content"]
+        raw = resp.read().decode("utf-8", errors="replace")
+    try:
+        data = json.loads(raw)
+    except json.JSONDecodeError:
+        raise RuntimeError(
+            "LLM response was not JSON (HTTP %s): %s"
+            % (
+                getattr(resp, "status", "?"),
+                re.sub(r"\s+", " ", raw[:300]),
+            )
+        )
+    choices = data.get("choices") if isinstance(data, dict) else None
+    if not choices:
+        raise RuntimeError(
+            "LLM response had no choices: %s"
+            % re.sub(r"\s+", " ", raw[:300])
+        )
+    return choices[0]["message"]["content"]
 
 
 def llm_chat_with_retry(api_key, base_url, model, messages, attempts=3):
