@@ -4,25 +4,24 @@ name: Issue Fixer
 # fix with the configured LLM, validates it locally (git apply + py_compile),
 # and opens a pull request. All changes go through a feature branch + PR.
 #
-# Setup (one-time) in GitHub Settings > Secrets and variables > Actions:
-#   USER_LLM_API_KEY   required, your LLM API key (enables the agent)
-#   USER_LLM_BASE_URL  optional, default https://api.openai.com/v1
-#   USER_LLM_MODEL     optional, default gpt-4o-mini
-#   ISSUE_FIXER_MAX_ISSUES  optional, max issues fixed per run (default 1)
-#
-# Without USER_LLM_API_KEY the workflow runs but does nothing (stays green).
+# LLM configuration (all optional):
+#   USER_LLM_API_KEY   your LLM API key (defaults to GITHUB_TOKEN + GitHub Models)
+#   USER_LLM_BASE_URL  default https://api.openai.com/v1 when a key is set
+#   USER_LLM_MODEL     default gpt-4o-mini (or openai/gpt-4o-mini on GitHub Models)
+#   ISSUE_FIXER_MAX_ISSUES  max issues fixed per run (default 1)
 
 on:
   issues:
     types: [opened, labeled]
   schedule:
-    - cron: "0 4 * * *"
+    - cron: "17 * * * *"
   workflow_dispatch:
 
 permissions:
   contents: write
   pull-requests: write
   issues: write
+  models: read
 
 concurrency:
   group: issue-fixer

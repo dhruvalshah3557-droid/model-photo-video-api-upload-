@@ -4,8 +4,9 @@ Watches issues labeled `auto-fix`, asks the configured LLM to produce a fix,
 validates it locally (git apply + py_compile), and opens a pull request. All
 work happens on a feature branch; master is never modified directly.
 
-Requires USER_LLM_API_KEY in the repository secrets. When the key is missing
-the script exits cleanly so the workflow remains green while disabled.
+Uses USER_LLM_API_KEY when configured; otherwise falls back to GitHub Models
+inference with the workflow's built-in GITHUB_TOKEN so the agent stays active
+without an extra secret.
 """
 import json
 import os
@@ -19,6 +20,8 @@ import urllib.request
 API_ROOT = "https://api.github.com/repos"
 DEFAULT_BASE_URL = "https://api.openai.com/v1"
 DEFAULT_MODEL = "gpt-4o-mini"
+GITHUB_MODELS_BASE_URL = "https://models.github.ai/inference"
+GITHUB_MODELS_DEFAULT_MODEL = "openai/gpt-4o-mini"
 NO_FIX_MARKER = "NO_FIX"
 AUTO_FIX_LABEL = "auto-fix"
 SKIP_LABELS = {"auto-pr", "needs-human", "wontfix"}
@@ -373,21 +376,34 @@ def handle_issue(token, api_key, base_url, model, issue):
         return None, reason
 
 
+def resolve_llm_config(token):
+    """Return (api_key, base_url, model), falling back to GitHub Models."""
+    api_key = os.environ.get("USER_LLM_API_KEY", "").strip()
+    base_url = os.environ.get("USER_LLM_BASE_URL", "").strip()
+    model = os.environ.get("USER_LLM_MODEL", "").strip()
+    if api_key:
+        return (
+            api_key,
+            base_url or DEFAULT_BASE_URL,
+            model or DEFAULT_MODEL,
+        )
+    return (
+        token,
+        GITHUB_MODELS_BASE_URL,
+        model or GITHUB_MODELS_DEFAULT_MODEL,
+    )
+
+
 def main():
     token = os.environ.get("GITHUB_TOKEN", "")
-    api_key = os.environ.get("USER_LLM_API_KEY", "")
     if not token:
         log("No GITHUB_TOKEN; issue-fixer disabled.")
         return
+    api_key, base_url, model = resolve_llm_config(token)
     if not api_key:
-        log("USER_LLM_API_KEY not configured; issue-fixer disabled. "
-            "Add the secret to GitHub Settings > Secrets and variables "
-            "> Actions to enable autonomous fixes.")
-        write_summary("Issue Fixer disabled: add `USER_LLM_API_KEY` to GitHub Secrets.")
+        log("No LLM credentials available; issue-fixer disabled.")
+        write_summary("Issue Fixer disabled: no LLM credentials available.")
         return
-
-    base_url = os.environ.get("USER_LLM_BASE_URL", DEFAULT_BASE_URL)
-    model = os.environ.get("USER_LLM_MODEL", DEFAULT_MODEL)
     try:
         max_issues = int(os.environ.get("ISSUE_FIXER_MAX_ISSUES", "1"))
     except ValueError:
