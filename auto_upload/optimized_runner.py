@@ -923,6 +923,56 @@ def _revive_caption_blockers(sheets, accounts):
     return revived
 
 
+_COPY_REPAIR_RETRY_MARKERS = (
+    "product link belongs to another sku",
+    "source row integrity mismatch",
+    "auto-blocked: source row integrity mismatch",
+)
+
+
+def _revive_repaired_copy_jobs(sheets, accounts, sources):
+    """Requeue jobs parked earlier for copy drift that is now repaired."""
+    enabled = {
+        aid for aid, a in accounts.items()
+        if a.get("enabled")
+    }
+    if not enabled or not sources:
+        return 0
+    records = sheets.queue_ws.get_all_records(head=sheets.queue_header_row)
+    revived = 0
+    for idx, rec in enumerate(records, start=sheets.queue_header_row + 1):
+        if revived >= REVIVE_LIMIT:
+            break
+        if str(rec.get("media_selection", "") or "").strip().lower() == "review":
+            continue
+        status = str(rec.get("status", "")).strip().lower()
+        if status not in (Config.JOB_STATUS_NEEDS_REVIEW, Config.JOB_STATUS_FAILED):
+            continue
+        account_id = str(rec.get("account_id", "") or "").strip()
+        if account_id not in enabled:
+            continue
+        sku = SheetsReader._normalize_sku(rec.get("sku", ""))
+        source = sources.get(sku) or {}
+        if not source.get("copy_repaired") or source.get("integrity_error"):
+            continue
+        blob = " ".join((
+            str(rec.get("error_message", "") or ""),
+            str(rec.get("notes", "") or ""),
+        )).lower()
+        if not any(marker in blob for marker in _COPY_REPAIR_RETRY_MARKERS):
+            continue
+        sheets.update_job({"row": idx}, {
+            "status": "pending",
+            "attempts": 0,
+            "error_message": "",
+            "notes": "Auto-revived after Source Import copy repair",
+        })
+        revived += 1
+    if revived:
+        main.logger.info("Revived %s copy-drift blocked job(s)", revived)
+    return revived
+
+
 def _revive_pre_publish_holds(sheets, accounts):
     """Release hold rows parked on media-prep failures that never reached a platform."""
     enabled = {
@@ -1729,6 +1779,7 @@ def process_optimized():
 
     _revive_stale_meta_failures(sheets, accounts)
     _revive_caption_blockers(sheets, accounts)
+    _revive_repaired_copy_jobs(sheets, accounts, sources)
     _revive_unfetchable_media_jobs(sheets, accounts)
     _revive_pre_publish_holds(sheets, accounts)
     _revive_model_media_preflight_jobs(sheets, accounts)

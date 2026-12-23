@@ -1397,6 +1397,57 @@ class FullRepairTests(unittest.TestCase):
             )
         self.assertNotIn("https://media.example/video.mp4", optimized_runner._VIDEO_VALIDATION_CACHE)
 
+    def test_copy_drift_parked_jobs_are_revived_after_repair(self):
+        updates = []
+        records = [
+            {
+                "sku": "1980",
+                "status": "needs_review",
+                "account_id": "FB-KUWAIT",
+                "media_selection": "model_video:0",
+                "notes": "Auto-blocked: source row integrity mismatch",
+                "error_message": "Source row integrity mismatch - product link belongs to another SKU (https://colourdiam.com/productdetail/8553)",
+            },
+            {
+                "sku": "REVIEW-1980",
+                "status": "needs_review",
+                "account_id": "FB-KUWAIT",
+                "media_selection": "review",
+                "notes": "Source row integrity mismatch - product link belongs to another SKU",
+                "error_message": "",
+            },
+            {
+                "sku": "3747",
+                "status": "needs_review",
+                "account_id": "FB-CD",
+                "media_selection": "model_video:0",
+                "notes": "Auto-blocked: source row integrity mismatch",
+                "error_message": "Source row integrity mismatch - main image belongs to another SKU (https://colourdiam.com/Product/Jewellery/999/center.jpg)",
+            },
+        ]
+        sheets = types.SimpleNamespace(
+            queue_header_row=1,
+            queue_ws=types.SimpleNamespace(get_all_records=lambda head=1: records),
+            update_job=lambda job, payload: updates.append((job, payload)),
+        )
+        accounts = {
+            "FB-KUWAIT": {"enabled": True, "platform": "facebook"},
+            "FB-CD": {"enabled": True, "platform": "facebook"},
+        }
+        sources = {
+            "1980": {"sku": "1980", "copy_repaired": True, "integrity_error": ""},
+            "3747": {
+                "sku": "3747",
+                "copy_repaired": True,
+                "integrity_error": "main image belongs to another SKU",
+            },
+        }
+        revived = optimized_runner._revive_repaired_copy_jobs(sheets, accounts, sources)
+        self.assertEqual(revived, 1)
+        self.assertEqual(updates[0][0], {"row": 2})
+        self.assertEqual(updates[0][1]["status"], "pending")
+        self.assertIn("copy repair", updates[0][1]["notes"].lower())
+
     def test_unfetchable_media_jobs_are_revived_for_byte_upload(self):
         updates = []
         records = [{
