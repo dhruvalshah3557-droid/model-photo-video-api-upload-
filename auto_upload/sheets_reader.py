@@ -901,6 +901,29 @@ class SheetsReader:
 
     @_retry_gsheet
     @_throttle_write
+    def update_jobs_batch(self, row_updates):
+        """Apply many row updates in batched Sheets batch_update calls."""
+        if not row_updates:
+            return
+        data = []
+        for row, updates in row_updates:
+            if not row:
+                continue
+            for key, value in (updates or {}).items():
+                col_idx = self.queue_cols.get(str(key).strip().lower())
+                if not col_idx:
+                    continue
+                data.append({
+                    "range": f"{self._col_letter(col_idx)}{row}",
+                    "values": [[value]],
+                })
+        for start in range(0, len(data), 400):
+            chunk = data[start:start + 400]
+            if chunk:
+                self.queue_ws.batch_update(chunk, value_input_option="USER_ENTERED")
+
+    @_retry_gsheet
+    @_throttle_write
     def write_log(self, entry):
         row = [entry.get(col, "") for col in self.LOG_COLS]
         self.log_ws.append_row(row, value_input_option="USER_ENTERED")

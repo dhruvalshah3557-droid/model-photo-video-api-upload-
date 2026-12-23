@@ -1448,6 +1448,35 @@ class FullRepairTests(unittest.TestCase):
         self.assertEqual(updates[0][1]["status"], "pending")
         self.assertIn("copy repair", updates[0][1]["notes"].lower())
 
+    def test_copy_repair_revives_more_than_revive_limit_in_one_batch(self):
+        updates = []
+        records = [
+            {
+                "sku": "1980",
+                "status": "needs_review",
+                "account_id": "FB-KUWAIT",
+                "media_selection": "product_video",
+                "notes": "Auto-blocked: source row integrity mismatch",
+                "error_message": "",
+            }
+            for _ in range(30)
+        ]
+        sheets = types.SimpleNamespace(
+            queue_header_row=1,
+            queue_ws=types.SimpleNamespace(get_all_records=lambda head=1: records),
+            update_job=lambda job, payload: updates.append((job, payload)),
+            update_jobs_batch=lambda rows: updates.append(("batch", len(rows))),
+        )
+        accounts = {"FB-KUWAIT": {"enabled": True, "platform": "facebook"}}
+        sources = {
+            "1980": {"sku": "1980", "copy_repaired": True, "integrity_error": ""},
+        }
+        revived = optimized_runner._revive_repaired_copy_jobs(sheets, accounts, sources)
+        self.assertEqual(revived, 30)
+        self.assertEqual(updates[0], ("batch", 30))
+        self.assertGreater(optimized_runner.COPY_REPAIR_REVIVE_LIMIT,
+                           optimized_runner.REVIVE_LIMIT)
+
     def test_unfetchable_media_jobs_are_revived_for_byte_upload(self):
         updates = []
         records = [{

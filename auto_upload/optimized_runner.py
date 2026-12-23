@@ -930,8 +930,17 @@ _COPY_REPAIR_RETRY_MARKERS = (
 )
 
 
+COPY_REPAIR_REVIVE_LIMIT = 400
+
+
 def _revive_repaired_copy_jobs(sheets, accounts, sources):
-    """Requeue jobs parked earlier for copy drift that is now repaired."""
+    """Requeue jobs parked earlier for copy drift that is now repaired.
+
+    These rows were blocked by the pre-repair integrity gate (thousands of
+    product-video rows). Repairing the source without reviving them left the
+    drift backlog stuck indefinitely, so drain a large batch per run using
+    batched Sheets writes.
+    """
     enabled = {
         aid for aid, a in accounts.items()
         if a.get("enabled")
@@ -939,9 +948,9 @@ def _revive_repaired_copy_jobs(sheets, accounts, sources):
     if not enabled or not sources:
         return 0
     records = sheets.queue_ws.get_all_records(head=sheets.queue_header_row)
-    revived = 0
+    pending_updates = []
     for idx, rec in enumerate(records, start=sheets.queue_header_row + 1):
-        if revived >= REVIVE_LIMIT:
+        if len(pending_updates) >= COPY_REPAIR_REVIVE_LIMIT:
             break
         if str(rec.get("media_selection", "") or "").strip().lower() == "review":
             continue
@@ -961,13 +970,20 @@ def _revive_repaired_copy_jobs(sheets, accounts, sources):
         )).lower()
         if not any(marker in blob for marker in _COPY_REPAIR_RETRY_MARKERS):
             continue
-        sheets.update_job({"row": idx}, {
+        pending_updates.append((idx, {
             "status": "pending",
             "attempts": 0,
             "error_message": "",
             "notes": "Auto-revived after Source Import copy repair",
-        })
-        revived += 1
+        }))
+    if pending_updates:
+        batch = getattr(sheets, "update_jobs_batch", None)
+        if callable(batch):
+            batch(pending_updates)
+        else:
+            for row, payload in pending_updates:
+                sheets.update_job({"row": row}, payload)
+    revived = len(pending_updates)
     if revived:
         main.logger.info("Revived %s copy-drift blocked job(s)", revived)
     return revived
