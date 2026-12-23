@@ -636,6 +636,20 @@ def _caption_product_mismatch_reason(caption_text, source):
     """Return why caption copy does not describe this product, if known."""
     if _caption_has_blank_product(caption_text):
         return "blank product caption"
+    sku = str((source or {}).get("sku", "") or "").strip()
+    other_stock = SheetsReader._copy_mentions_other_sku(caption_text, sku)
+    if other_stock:
+        return f"{sku or 'unknown SKU'} caption references stock {other_stock}"
+    expected_link = str((source or {}).get("product_link", "") or "").strip()
+    if expected_link:
+        for found_link in re.findall(
+            r"https?://[^\s]+productdetail/[^\s]+", str(caption_text or ""), re.I
+        ):
+            if not SheetsReader._url_matches_sku(found_link, sku):
+                return (
+                    f"{sku or 'unknown SKU'} caption links to another product "
+                    f"({found_link})"
+                )
     if not _is_loose_diamond(source):
         return ""
     body = _caption_body(caption_text)

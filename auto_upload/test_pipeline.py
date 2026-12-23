@@ -952,6 +952,55 @@ def test_source_import_builds_product_name_from_details():
     print("OK test_source_import_builds_product_name_from_details")
 
 
+def test_source_import_repairs_copy_that_references_another_sku():
+    from sheets_reader import SheetsReader
+
+    reader = SheetsReader.__new__(SheetsReader)
+    reader.SOURCE_HEADER_ROW = 1
+    reader.source_ws = types.SimpleNamespace(get_all_values=lambda: [
+        ["STK", "DETAILS", "PRODUCT LINK", "PRODUCT NAME",
+         "INSTAGRAM CAPTION", "HASHTAGS", "image1 link"],
+        [
+            "7801",
+            "0.4 Ct Very Light Yellow Green VS2\n18K  Ring : 3.290 gram\nMain Stone - 1 Pcs - 0.40 Cts",
+            "https://colourdiam.com/productdetail/8553",
+            "1.24 ct Fancy Brownish Greenish Yellow Diamond Ring",
+            "Fancy Brownish Greenish Yellow brings this ring into focus.\nStock 8553.",
+            "#1_24Carat #VS2Clarity",
+            "https://colourdiam.com/Product/Jewellery/7801/white45/center.jpg",
+        ],
+    ])
+    with patch("ftp_media.list_model_media", return_value={}):
+        source = reader.get_source_rows()["7801"]
+    assert source["copy_repaired"] is True
+    assert source["product_link"] == "https://colourdiam.com/productdetail/7801"
+    assert "Very Light Yellow Green" in source["product_name"]
+    assert source["instagram_caption"] == ""
+    assert source["hashtags"] == ""
+    assert source["integrity_error"] == ""
+    print("OK test_source_import_repairs_copy_that_references_another_sku")
+
+
+def test_caption_stock_reference_blocks_other_product():
+    source = _source("7801")
+    source["product_name"] = "1.24 ct Fancy Brownish Greenish Yellow Diamond Ring"
+    source["product_link"] = "https://colourdiam.com/productdetail/7801"
+    source["instagram_caption"] = "Sign up with our stylist.\nStock 8553."
+    reason = main._caption_product_mismatch_reason(source["instagram_caption"], source)
+    assert "8553" in reason, reason
+
+    compound = _source("665_142")
+    compound["product_link"] = "https://colourdiam.com/productdetail/Menu/665/142"
+    compound["instagram_caption"] = "Radiant pair.\nStock 665_142."
+    assert main._caption_product_mismatch_reason(compound["instagram_caption"], compound) == ""
+
+    own = _source("7801")
+    own["product_link"] = "https://colourdiam.com/productdetail/7801"
+    own["instagram_caption"] = "Elegant ring.\nStock 7801."
+    assert main._caption_product_mismatch_reason(own["instagram_caption"], own) == ""
+    print("OK test_caption_stock_reference_blocks_other_product")
+
+
 def test_compound_sku_product_links_are_not_false_mismatches():
     from sheets_reader import SheetsReader
 
@@ -1606,6 +1655,8 @@ if __name__ == "__main__":
     test_source_import_uses_ftp_model_media_not_sheet_links()
     test_ftp_model_media_replaces_sheet_links_by_sku()
     test_source_import_builds_product_name_from_details()
+    test_source_import_repairs_copy_that_references_another_sku()
+    test_caption_stock_reference_blocks_other_product()
     test_compound_sku_product_links_are_not_false_mismatches()
     test_glued_model_photo_and_video_links_use_model_photo_video_origin()
     test_dead_model_photo_video_http_urls_fall_back_to_jewellery_folder()

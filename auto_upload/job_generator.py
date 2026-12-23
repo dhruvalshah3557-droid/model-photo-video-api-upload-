@@ -218,6 +218,16 @@ def generate_jobs(sources, accounts):
                     ))
                     break
 
+        if source.get("copy_repaired"):
+            note = str(source.get("copy_repair_note") or "").strip() or (
+                f"Copy repaired from DETAILS for STK {sku}; spot-check before relying on it."
+            )
+            logger.warning(f"SKU {sku}: {note}")
+            for account in accounts:
+                if _account_can_receive_jobs(account):
+                    jobs.append(_make_review_job(sku, account, note))
+                    break
+
         for account in accounts:
             if not _account_can_receive_jobs(account):
                 continue
